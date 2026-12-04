@@ -1,0 +1,148 @@
+Phone21: počítadla zahozeného zvuku od uživatele do modemu
+
+Rámec zvuku z ústředny do modemu (uplink), který zvukový port nepřevzal
+(zápis skončil EAGAIN/EINTR/chybou), ovladač zahodil jen s ladicím výpisem
+(ast_debug 3) a nikde ho nezapočítal — výpadky části řeči uživatele
+(4. 12. 2026: v oknech 5–15 s došlo do modemu jen 35–75 % rámců) nebyly
+ve statistice vidět.
+
+- channel_write_tty (bez multiparty): neúspěšný zápis do portu →
+  nové počítadlo write_drop_busy; rámec pro hovor, který není ACTIVE
+  (ještě nepřijatý, držený) → nové počítadlo write_drop_inactive.
+  write_sframes / write_rb_overflow beze změny.
+- „quectel show device statistics“: řádky „Dropped audio frames (port
+  busy)“ a „Dropped audio frames (call inactive)“. Počítadla se nulují
+  s ostatními statistikami (pvt_disconnect, memset).
+- NOTICE „[quectel0] Uplink audio: N frame(s) dropped in the last S s,
+  modem audio port busy“: období začíná prvním zahozeným rámcem a ohlásí
+  se, až je staré aspoň 5 s (kontroluje se u každého rámce aktivního
+  hovoru), takže dva takové NOTICE dělí aspoň 5 s. Zbytek se ohlásí,
+  když skončí poslední hovor zařízení (cpvt_free) — nejvýš jeden NOTICE
+  navíc na konec hovoru. Bez nových vláken a časovačů, pod zámkem pvt
+  jako ostatní statistiky; ladicí výpis v iov_write zůstává.
+
+diff --git a/src/chan_quectel.h b/src/chan_quectel.h
+index 5e249b1..62303a5 100644
+--- a/src/chan_quectel.h
++++ b/src/chan_quectel.h
+@@ -76,6 +76,9 @@ typedef struct pvt_stat {
+     uint64_t write_rb_overflow_bytes; /*!< number of overflow bytes */
+     uint32_t write_rb_overflow;       /*!< number of times when a_write_rb overflowed */
+ 
++    uint32_t write_drop_busy;     /*!< Phone21: frames to the device dropped, write to the audio port failed (EAGAIN...) */
++    uint32_t write_drop_inactive; /*!< Phone21: frames to the device dropped, call not active */
++
+     uint32_t in_calls;         /*!< number of incoming calls not including waiting */
+     uint32_t cw_calls;         /*!< number of waiting calls */
+     uint32_t out_calls;        /*!< number of all outgoing calls attempts */
+@@ -181,6 +184,10 @@ typedef struct pvt {
+     pvt_state_t state;     /*!< state */
+     pvt_stat_t stat;       /*!< various statistics */
+ 
++    /* Phone21: NOTICE about dropped uplink audio (rate limit) */
++    unsigned int uplink_drop_pending; /*!< frames dropped on write errors, not reported yet */
++    struct timeval uplink_drop_tv;    /*!< time of the first of them */
++
+     struct ast_str empty_str; /*!< empty string */
+ } pvt_t;
+ 
+diff --git a/src/channel.c b/src/channel.c
+index d02d0da..766ba90 100644
+--- a/src/channel.c
++++ b/src/channel.c
+@@ -408,6 +408,32 @@ static ssize_t iov_write(struct pvt* pvt, int fd, const struct iovec* const iov,
+     return w;
+ }
+ 
++/* Phone21: at most one NOTICE about dropped uplink audio per this period and device */
++#define UPLINK_DROP_NOTICE_MS 5000
++
++/* Phone21: NOTICE summarizing uplink frames dropped because the write to the
++ * audio port failed (the drop itself stays an ast_debug(3) in iov_write).
++ * The period starts with the first dropped frame and is reported once it is
++ * at least UPLINK_DROP_NOTICE_MS old (checked on every frame written to an
++ * active call), so two such NOTICEs are at least that far apart. final: the
++ * last call of the device ended - report the rest now (one extra NOTICE at
++ * most per call end). Called with pvt locked. */
++void channel_uplink_drop_report(struct pvt* const pvt, const int final)
++{
++    if (!pvt->uplink_drop_pending) {
++        return;
++    }
++
++    const int64_t ms = ast_tvdiff_ms(ast_tvnow(), pvt->uplink_drop_tv);
++    if (!final && ms < UPLINK_DROP_NOTICE_MS) {
++        return;
++    }
++
++    ast_log(LOG_NOTICE, "[%s] Uplink audio: %u frame(s) dropped in the last %.1f s, modem audio port busy\n", PVT_ID(pvt), pvt->uplink_drop_pending,
++            (double)ms / 1000.0);
++    pvt->uplink_drop_pending = 0;
++}
++
+ #if __BYTE_ORDER == __LITTLE_ENDIAN
+ static inline void change_audio_endianness_to_le(attribute_unused struct iovec* iov, attribute_unused int iovcnt) {}
+ #else
+@@ -728,7 +754,19 @@ static int channel_write_tty(struct ast_channel* channel, struct ast_frame* f, s
+             if (res != f->datalen) {
+                 PVT_STAT(pvt, write_tframes)++;
+             }
++        } else {
++            /* Phone21: the audio port did not take the frame (EAGAIN, EINTR
++             * or an error) - it is lost, count it */
++            PVT_STAT(pvt, write_drop_busy)++;
++            if (!pvt->uplink_drop_pending++) {
++                pvt->uplink_drop_tv = ast_tvnow();
++            }
+         }
++        channel_uplink_drop_report(pvt, 0);
++    } else {
++        /* Phone21: frame for a call that is not active (not answered yet,
++         * held) - not written, count it */
++        PVT_STAT(pvt, write_drop_inactive)++;
+     }
+ 
+     ast_debug(7, "[%s] Write frame - samples:%d bytes:%d\n", PVT_ID(pvt), f->samples, f->datalen);
+diff --git a/src/channel.h b/src/channel.h
+index 27688d4..6b07a0e 100644
+--- a/src/channel.h
++++ b/src/channel.h
+@@ -28,6 +28,8 @@ int channel_self_request(struct pvt* pvt, const struct ast_channel* requestor);
+ 
+ int channel_enqueue_hangup(struct ast_channel* channel, int hangupcause);
+ 
++void channel_uplink_drop_report(struct pvt* const pvt, const int final);
++
+ void channel_start_local(struct pvt* pvt, const char* exten, const char* number, const channel_var_t* const vars, const size_t varscnt);
+ void channel_start_local_json(struct pvt* pvt, const char* exten, const char* number, const char* const jname, const struct ast_json* const jvar);
+ void channel_start_local_report(struct pvt* pvt, const char* subject, local_report_direction direction, const char* number, const struct ast_tm* const ts,
+diff --git a/src/cli.c b/src/cli.c
+index e638999..e0ed024 100644
+--- a/src/cli.c
++++ b/src/cli.c
+@@ -305,6 +305,8 @@ static char* cli_show_device_statistics(struct ast_cli_entry* e, int cmd, struct
+         ast_cli(a->fd, "  Wrote silence frames        : %u\n", PVT_STAT(pvt, write_sframes));
+         ast_cli(a->fd, "  Write buffer overflow bytes : %llu\n", (unsigned long long int)PVT_STAT(pvt, write_rb_overflow_bytes));
+         ast_cli(a->fd, "  Write buffer overflow count : %u\n", PVT_STAT(pvt, write_rb_overflow));
++        ast_cli(a->fd, "  Dropped audio frames (port busy)    : %u\n", PVT_STAT(pvt, write_drop_busy));
++        ast_cli(a->fd, "  Dropped audio frames (call inactive): %u\n", PVT_STAT(pvt, write_drop_inactive));
+         ast_cli(a->fd, "  Incoming calls              : %u\n", PVT_STAT(pvt, in_calls));
+         ast_cli(a->fd, "  Waiting calls               : %u\n", PVT_STAT(pvt, cw_calls));
+         ast_cli(a->fd, "  Handled input calls         : %u\n", PVT_STAT(pvt, in_calls_handled));
+diff --git a/src/cpvt.c b/src/cpvt.c
+index 83b931e..c035fb3 100644
+--- a/src/cpvt.c
++++ b/src/cpvt.c
+@@ -134,6 +134,12 @@ void cpvt_free(struct cpvt* cpvt)
+     decrease_chan_counters(cpvt, pvt);
+     relink_to_sys_chan(cpvt, pvt);
+ 
++    /* Phone21: the last call of the device is gone - report dropped uplink
++     * audio not reported yet */
++    if (PVT_NO_CHANS(pvt)) {
++        channel_uplink_drop_report(pvt, 1);
++    }
++
+     ast_free(cpvt->buffer);
+ 
+     close(cpvt->rd_pipe[1]);

@@ -1,0 +1,168 @@
+Phone21: konec čekajícího (i jiného) hovoru nevypne zvuk hovoru, který běží dál
+
+Když během hovoru přišel čekající hovor a volající ho po pár sekundách
+zavěsil, ovladač při jeho uvolnění (CALL_STATE_RELEASED) bezpodmínečně
+poslal AT+CPCMREG=0. Modem odpověděl ERROR („Could not deactivate audio
+stream“), zvuk běžícího hovoru se zastavil oběma směry a asi po 30 s
+datový port modemu hlásil EIO a ovladač modem restartoval (12. 11.,
+30. 11., 4. 12. 2026).
+
+- handle_clcc, CALL_STATE_RELEASED: AT+CPCMREG=0 jen když zvukový proud
+  nepotřebuje žádný jiný hovor zařízení — přijatý (ACTIVE), držený (ONHOLD)
+  ani odchozí s časným zvukem (DIALING/ALERTING s CALL_FLAG_EARLY_AUDIO,
+  patch 0002). Uvolněný hovor v té chvíli už v seznamu hovorů ani v
+  chan_count[] není (cpvt_change_state → cpvt_free), počítají se jen ostatní.
+  Když se vypnutí vynechá, zaloguje se jeden NOTICE „Call idx:N released,
+  audio stream kept for call idx:M (stav)“. Skončí-li pak poslední hovor,
+  AT+CPCMREG=0 se pošle jako dřív.
+- at_enqueue_hangup: zavěšení jednoho z více hovorů posílalo do modemu
+  doslova „AT+CHLD=1%d“ (statický řetězec, číslo hovoru se nedosadilo) →
+  ERROR „Error sending hangup“ a hovor v síti zůstal. Číslo se teď dosadí
+  (AT+CHLD=1<idx> uvolní jen ten jeden hovor). Týká se čekajícího hovoru,
+  který zavěsí ústředna (konec Wait v dialplanu), i hovoru, který zavěsí
+  telefon, když vedle čeká jiný. Jediný hovor dál AT+CHUP. Kdyby modem
+  příkaz odmítl, hlídka v entrypointu chybu chytí stejně jako dosud
+  („[AT+CHLD=1x] ⍻ Error sending hangup“).
+- handle_clcc, CALL_STATE_INCOMING a CALL_STATE_WAITING: hovor, který
+  ovladač už zná (má cpvt i kanál), nový kanál nedostane. Když telefon
+  zavěsí běžící hovor a vedle čeká jiný, AT+CHLD=1<idx> teď běžící hovor
+  opravdu uvolní a modem pak čekající hovor může ohlásit jako příchozí
+  (CLCC stav 4). start_pbx by mu založil druhý kanál a cpvt se stejným
+  číslem hovoru (stejná chyba upstreamu, dřív jen když hovor ukončila
+  protistrana): duplikát by kvůli dvěma kanálům skončil také ve větvi
+  „waiting“ dialplanu (a do 5 min by tam padaly i další příchozí hovory),
+  po konci hovoru by se neuvolnil (hledání podle čísla najde jen první
+  cpvt), chansno by už neklesl na nulu a jeho zavěšení by poslalo
+  AT+CHLD=1<idx> i na pozdější hovor se stejným číslem. Hovor si teď
+  nechá svůj kanál (ten dál běží ve větvi „waiting“, telefon nezvoní) a
+  zaloguje se NOTICE „Call idx:N is incoming now, keeping its channel“.
+
+Beze změny: zapnutí zvuku (AT+CPCMREG=1 ve stavu ACTIVE) a vše ostatní.
+
+diff --git a/src/at_command.c b/src/at_command.c
+index bee8653..c986092 100644
+--- a/src/at_command.c
++++ b/src/at_command.c
+@@ -1297,10 +1297,19 @@ int at_enqueue_hangup(struct cpvt* cpvt, int call_idx, int release_cause)
+     if (cpvt == &pvt->sys_chan || CPVT_DIR_INCOMING(cpvt) || (cpvt->state != CALL_STATE_INIT && cpvt->state != CALL_STATE_DIALING)) {
+         /* FIXME: other channels may be in RELEASED or INIT state */
+         if (PVT_STATE(pvt, chansno) > 1) {
+-            DECLARE_AT_CMD(chld1x, "+CHLD=1%d");
+-            static const at_queue_cmd_t cmd = ATQ_CMD_DECLARE_STFT(CMD_AT_CHLD_1x, RES_OK, AT_CMD(chld1x), ATQ_CMD_FLAG_DEFAULT, ATQ_CMD_TIMEOUT_LONG, 0);
++            /* Phone21: release only this call - the index has to be formatted
++             * into the command. The static "AT+CHLD=1%d" went to the modem
++             * verbatim, the modem rejected it (ERROR) and the call stayed up
++             * in the network. */
++            DECLARE_AT_CMDNT(chld1x, "+CHLD=1%d");
++            at_queue_cmd_t cmd = ATQ_CMD_DECLARE_DYNFT(CMD_AT_CHLD_1x, RES_OK, ATQ_CMD_FLAG_DEFAULT, ATQ_CMD_TIMEOUT_LONG, 0);
++
++            if (at_fill_generic_cmd(&cmd, AT_CMD(chld1x), call_idx)) {
++                chan_quectel_err = E_CMD_FORMAT;
++                return -1;
++            }
+ 
+-            if (at_queue_insert_const(cpvt, &cmd, 1u, 1)) {
++            if (at_queue_insert(cpvt, &cmd, 1u, 1)) {
+                 chan_quectel_err = E_QUEUE;
+                 return -1;
+             }
+diff --git a/src/at_response.c b/src/at_response.c
+index c8651da..ad38d25 100644
+--- a/src/at_response.c
++++ b/src/at_response.c
+@@ -974,10 +974,45 @@ static int start_pbx(struct pvt* const pvt, const char* const number, const int
+     return 0;
+ }
+ 
++/* Phone21: a call of the device that still needs the modem audio stream
++ * (AT+CPCMREG): answered or held, or before the answer with early audio
++ * requested (patch 0002). Called on CALL_STATE_RELEASED after
++ * cpvt_change_state() has freed the released call (cpvt_free() removed it
++ * from pvt->chans and from chan_count[]), so every call found here is
++ * another one. Incoming, waiting and initializing calls do not use the
++ * stream yet (it is switched on in CALL_STATE_ACTIVE). */
++static const struct cpvt* audio_stream_user(const struct pvt* const pvt)
++{
++    const struct cpvt* cpvt;
++
++    AST_LIST_TRAVERSE(&pvt->chans, cpvt, entry) {
++        switch (cpvt->state) {
++            case CALL_STATE_ACTIVE:
++            case CALL_STATE_ONHOLD:
++                return cpvt;
++
++            case CALL_STATE_DIALING:
++            case CALL_STATE_ALERTING:
++                if (CPVT_TEST_FLAG(cpvt, CALL_FLAG_EARLY_AUDIO)) {
++                    return cpvt;
++                }
++                break;
++
++            default:
++                break;
++        }
++    }
++
++    return NULL;
++}
++
+ static void handle_clcc(struct pvt* const pvt, const unsigned int call_idx, const unsigned int dir, const unsigned int state, const unsigned int mode,
+                         const tristate_bool_t mpty, const char* const number, const unsigned int type)
+ {
+     struct cpvt* cpvt = pvt_channel_find_by_call_idx(pvt, (int)call_idx);
++    /* Phone21: the call already has its cpvt (and channel) - see
++     * CALL_STATE_INCOMING below */
++    const int known   = cpvt != NULL;
+     int process_state = 1;
+ 
+     if (cpvt) {
+@@ -1080,6 +1115,18 @@ static void handle_clcc(struct pvt* const pvt, const unsigned int call_idx, cons
+             pvt->dialing  = 0;
+             pvt->cwaiting = 0;
+ 
++            /* Phone21: a known call changed its state to incoming - a waiting
++             * call after the other call was released (AT+CHLD=1x). Its channel
++             * runs in the PBX since the call was waiting and cpvt_change_state()
++             * has updated its cpvt. start_pbx() would add a second channel and
++             * cpvt with the same call index: the duplicate is never released
++             * (lookup by index finds the first one only) and keeps chansno
++             * above zero. A known call with the same state returned above. */
++            if (known) {
++                ast_log(LOG_NOTICE, "[%s] Call idx:%u is incoming now, keeping its channel\n", PVT_ID(pvt), call_idx);
++                break;
++            }
++
+             PVT_STAT(pvt, in_calls)++;
+ 
+             if (pvt_enabled(pvt)) {
+@@ -1101,6 +1148,12 @@ static void handle_clcc(struct pvt* const pvt, const unsigned int call_idx, cons
+             pvt->ring     = 0;
+             pvt->dialing  = 0;
+ 
++            /* Phone21: the same for a known call that became waiting */
++            if (known) {
++                ast_log(LOG_NOTICE, "[%s] Call idx:%u is waiting now, keeping its channel\n", PVT_ID(pvt), call_idx);
++                break;
++            }
++
+             PVT_STAT(pvt, cw_calls)++;
+ 
+             if (dir == CALL_DIR_INCOMING) {
+@@ -1124,8 +1177,16 @@ static void handle_clcc(struct pvt* const pvt, const unsigned int call_idx, cons
+             pvt->dialing  = 0;
+             pvt->cwaiting = 0;
+ 
++            /* Phone21: cpvt only tells that the released call was known - it
++             * has been freed by cpvt_change_state() already, do not touch it */
+             if (cpvt && pvt->is_simcom && CONF_UNIQ(pvt, uac) == TRIBOOL_FALSE && pvt->has_voice) {
+-                at_enqueue_cpcmreg(&pvt->sys_chan, 0);
++                const struct cpvt* const user = audio_stream_user(pvt);
++                if (user) {
++                    ast_log(LOG_NOTICE, "[%s] Call idx:%u released, audio stream kept for call idx:%d (%s)\n", PVT_ID(pvt), call_idx, user->call_idx,
++                            call_state2str(user->state));
++                } else {
++                    at_enqueue_cpcmreg(&pvt->sys_chan, 0);
++                }
+             }
+             break;
+         }
