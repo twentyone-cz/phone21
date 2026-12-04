@@ -577,6 +577,19 @@ early_media_patch_check() {
     grep -aq QUECTEL_ALERT_TIMEOUT "$so" || { echo "chybí limit pro začátek vyzvánění (0005)"; exit 1; }'
 }
 dstep "ovladač modemu má patche early media (0002) a limitu vyzvánění (0005)" early_media_patch_check
+call_waiting_patch_check() {
+  # patche 0006 (konec čekajícího hovoru nevypne zvuk běžícího, druhý kanál
+  # pro známý hovor nevznikne) a 0007 (počítadla zahozeného zvuku do modemu)
+  # jsou v sestaveném ovladači — řetězce existují jen s nimi
+  docker run --rm --entrypoint sh phone21-pbx:smoke -c '
+    so=$(find /usr/lib -name chan_quectel.so -path "*asterisk*" | head -1)
+    [ -n "$so" ] || { echo "ovladač modemu v obraze chybí"; exit 1; }
+    grep -aq "audio stream kept for call idx" "$so" || { echo "chybí ponechání zvuku po konci jiného hovoru (0006)"; exit 1; }
+    grep -aq "is incoming now, keeping its channel" "$so" || { echo "chybí ochrana proti druhému kanálu hovoru (0006)"; exit 1; }
+    grep -aq "Dropped audio frames (port busy)" "$so" || { echo "chybí počítadlo zahozeného zvuku (0007)"; exit 1; }
+    grep -aq "Uplink audio: %u frame(s) dropped" "$so" || { echo "chybí hlášení zahozeného zvuku (0007)"; exit 1; }'
+}
+dstep "ovladač modemu má patche čekajícího hovoru (0006) a počítadel zahozeného zvuku (0007)" call_waiting_patch_check
 early_media_dialplan_check() {
   # oba vzory odchozích hovorů mají early media jen na výslovné zapnutí v AstDB
   # a po Dial jdou do vyhodnocení důvodu konce (Gosub, ne Goto — jinak by
@@ -591,12 +604,43 @@ early_media_dialplan_check() {
       printf '%s\n' \"\$end\" | grep -qF \"\$c\" || { echo \"gsm-dial-end: chybí \$c\"; exit 1; }
     done;
     [ \$(printf '%s\n' \"\$out\" | grep -cF 'early_media)}\"=\"on\"]?yes:no') -eq 2 ] || { echo 'early media není ve výchozím stavu vypnuté'; exit 1; }
-    [ \$(printf '%s\n' \"\$out\" | grep -cF '_QUECTEL_ALERT_TIMEOUT=30') -eq 2 ] || { echo 'chybí limit 30 s pro začátek vyzvánění'; exit 1; }
+    [ \$(printf '%s\n' \"\$out\" | grep -cF '_QUECTEL_ALERT_TIMEOUT=60') -eq 2 ] || { echo 'chybí limit 60 s pro začátek vyzvánění'; exit 1; }
+    [ \$(printf '%s\n' \"\$out\" | grep -cE 'Dial\(Quectel/quectel0/[^,]*,65,') -eq 2 ] || { echo 'Dial nemá limit 65 s (musí být delší než limit pro začátek vyzvánění)'; exit 1; }
     tone=\$(asterisk -rx 'dialplan show s@gsm-dial-tone');
     printf '%s\n' \"\$tone\" | grep -qF 'Playtones(' || { echo 'gsm-dial-tone: chybí Playtones'; exit 1; }
     asterisk -rx 'indication show cz' | grep -q '425/330,0/330' || { echo 'chybí české tóny'; exit 1; }"
 }
 dstep "dialplan: early media vypnuté, srozumitelný důvod konce, české tóny" early_media_dialplan_check
+ringback_check() {
+  # vyzvánění od ústředny u odchozích hovorů: tón p21ring (3 s ticho, pak
+  # české vyzvánění) v zóně cz, která je výchozí (kanál telefonu vlastní
+  # zónu nemá); Dial s r(p21ring) jen ve větvi bez early media
+  docker exec "$AST" sh -c "
+    asterisk -rx 'indication show cz' | grep -Eq 'cz +p21ring +!0/3000,425/1000,0/4000' || { echo 'v zóně cz chybí tón p21ring'; exit 1; }
+    asterisk -rx 'indication show' | grep -q 'Default tone zone: cz' || { echo 'výchozí zóna tónů není cz'; exit 1; }
+    out=\$(asterisk -rx 'dialplan show from-softphone');
+    [ \$(printf '%s\n' \"\$out\" | grep -cF ']?:r(p21ring))') -eq 2 ] || { echo 'odchozí vzory nehrají p21ring jen bez early media'; exit 1; }
+    [ \$(printf '%s\n' \"\$out\" | grep -cE 'Dial\(Quectel/quectel0/[^,]*,[0-9]+,[^)]*P21DIALOPT') -eq 2 ] || { echo 'Dial odchozích vzorů nepoužívá volbu vyzvánění'; exit 1; }"
+}
+dstep "dialplan: české vyzvánění od ústředny i bez vyzvánění z modemu" ringback_check
+g722_level_check() {
+  # vyrovnání hlasitosti G.722 (+6 dB na zvuku z telefonu) v obou směrech:
+  # podprogram s přepínačem v AstDB, volaný před odchozím Dial i z U()
+  # příchozího Dial; funkce VOLUME musí být načtená. Detekce kodeku se
+  # kontroluje celým výrazem (první položka „(g722|…)“ = znaky 1–4) —
+  # samotné „g722“ je ve jménu kontextu i klíče, to by prošlo vždy
+  docker exec "$AST" sh -c "
+    asterisk -rx 'module show like func_volume' | grep 'func_volume.so' | grep -v 'Not Running' | grep -q 'Running' || { echo 'modul func_volume neběží'; exit 1; }
+    asterisk -rx 'core show function VOLUME' | grep -q 'VOLUME' || { echo 'chybí funkce VOLUME'; exit 1; }
+    sub=\$(asterisk -rx 'dialplan show s@phone21-g722');
+    for c in 'VOLUME(RX)=2' 'phone21/g722_comp' '\"off\"' 'P21FMT=\${CHANNEL(audionativeformat)}' '\$[\"\${P21FMT:1:4}\"!=\"g722\"]' 'Return()'; do
+      printf '%s\n' \"\$sub\" | grep -qF \"\$c\" || { echo \"phone21-g722: chybí \$c\"; exit 1; }
+    done;
+    out=\$(asterisk -rx 'dialplan show from-softphone');
+    [ \$(printf '%s\n' \"\$out\" | grep -cF 'Gosub(phone21-g722,s,1)') -eq 2 ] || { echo 'odchozí vzory nevolají phone21-g722'; exit 1; }
+    asterisk -rx 'dialplan show s@quectel-incoming' | grep -qF 'U(phone21-g722)' || { echo 'příchozí Dial nevolá phone21-g722'; exit 1; }"
+}
+dstep "dialplan: hlasitost G.722 z telefonu srovnaná v obou směrech" g722_level_check
 ast_journal_check() {
   docker exec "$AST" sh -c \
     '/usr/local/phone21/sms-queue.sh journal smoke-test "$(printf %s "{}" | base64)" && grep -q smoke-test /var/lib/phone21/journal.jsonl'
