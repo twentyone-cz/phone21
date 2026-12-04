@@ -3,7 +3,7 @@ id: jednadvacet-phone21
 category: networking
 icon: https://phone.twentyone.cz/img/phone21-icon.svg
 name: Phone21
-version: "0.9.47"
+version: "0.9.48"
 tagline: Tvoje telefonní číslo s tebou kamkoli — přes vlastní miniserver
 description: >-
   Phone21 promění USB LTE modem se SIM kartou v soukromou telefonní ústřednu:
@@ -38,9 +38,15 @@ deterministicPassword: true
 submitter: jednadvacet
 submission: https://github.com/twentyone-cz/umbrel-store
 releaseNotes: >-
-  Stupeň přístupu do privátní sítě se teď volí v aplikaci Phone21
-  v telefonu; ovládání na záložce Síť zvolený stupeň ukazuje. S aplikací
-  21p.46 nezabírá výchozí stupeň „jen hovory“ v telefonu místo pro VPN,
-  takže vedle Phone21 může běžet VPN jiné aplikace (komerční, firemní…).
-  Nápověda, popis aplikace a návody to vysvětlují, včetně případů, kdy
-  místo pro VPN potřeba je.
+  Když ti během hovoru zavolá ještě někdo a po chvíli zavěsí, hovor už
+  neztratí zvuk a modem se kvůli tomu nemusí restartovat. U odchozího
+  hovoru uslyšíš vyzvánění zhruba 3 sekundy po vytočení, i když síť
+  volaného vyzvánění neohlásí — dřív bylo ticho, dokud volaný najednou
+  nezvedl. Jako nedostupný se hovor bez ohlášeného vyzvánění ukončí až po
+  60 sekundách (dřív po 30), takže volaný stihne zvednout; do té doby
+  zní vyzvánění i u nedostupného čísla. Protistrana tě teď slyší
+  hlasitěji: tvůj hlas k ní chodil znatelně tišší, než měl. Kdyby
+  vyrovnání hlasitosti dělalo potíže, dá se v miniserveru vypnout.
+  Miniserver navíc počítá a zapisuje do záznamu, kolik tvého hlasu se
+  nepodařilo předat modemu, aby šly krátké výpadky dohledat; samotné
+  výpadky má omezit připravovaná verze aplikace Phone21.
