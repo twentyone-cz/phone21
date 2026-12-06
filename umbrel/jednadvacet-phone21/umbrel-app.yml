@@ -46,7 +46,8 @@ releaseNotes: >-
   60 sekundách (dřív po 30), takže volaný stihne zvednout; do té doby
   zní vyzvánění i u nedostupného čísla. Protistrana tě teď slyší
   hlasitěji: tvůj hlas k ní chodil znatelně tišší, než měl. Kdyby
-  vyrovnání hlasitosti dělalo potíže, dá se v miniserveru vypnout.
+  zesílení dělalo potíže, ozvi se přes podporu — vypnout se dá i bez
+  nové verze.
   Miniserver navíc počítá a zapisuje do záznamu, kolik tvého hlasu se
   nepodařilo předat modemu, aby šly krátké výpadky dohledat; samotné
   výpadky má omezit připravovaná verze aplikace Phone21.

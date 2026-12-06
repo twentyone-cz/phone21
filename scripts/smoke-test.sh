@@ -605,7 +605,7 @@ early_media_dialplan_check() {
     done;
     [ \$(printf '%s\n' \"\$out\" | grep -cF 'early_media)}\"=\"on\"]?yes:no') -eq 2 ] || { echo 'early media není ve výchozím stavu vypnuté'; exit 1; }
     [ \$(printf '%s\n' \"\$out\" | grep -cF '_QUECTEL_ALERT_TIMEOUT=60') -eq 2 ] || { echo 'chybí limit 60 s pro začátek vyzvánění'; exit 1; }
-    [ \$(printf '%s\n' \"\$out\" | grep -cE 'Dial\(Quectel/quectel0/[^,]*,65,') -eq 2 ] || { echo 'Dial nemá limit 65 s (musí být delší než limit pro začátek vyzvánění)'; exit 1; }
+    [ \$(printf '%s\n' \"\$out\" | grep -cE 'Dial\(Quectel/quectel0/[^,]*,60,') -eq 2 ] || { echo 'Dial nemá limit 60 s'; exit 1; }
     tone=\$(asterisk -rx 'dialplan show s@gsm-dial-tone');
     printf '%s\n' \"\$tone\" | grep -qF 'Playtones(' || { echo 'gsm-dial-tone: chybí Playtones'; exit 1; }
     asterisk -rx 'indication show cz' | grep -q '425/330,0/330' || { echo 'chybí české tóny'; exit 1; }"

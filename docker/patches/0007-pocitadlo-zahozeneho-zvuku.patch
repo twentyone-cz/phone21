@@ -7,8 +7,12 @@ Rámec zvuku z ústředny do modemu (uplink), který zvukový port nepřevzal
 ve statistice vidět.
 
 - channel_write_tty (bez multiparty): neúspěšný zápis do portu →
-  nové počítadlo write_drop_busy; rámec pro hovor, který není ACTIVE
-  (ještě nepřijatý, držený) → nové počítadlo write_drop_inactive.
+  nové počítadlo write_drop_busy; rámec pro hovor, který ústředna už
+  přijala (kanál UP), ale modem ho nehlásí jako ACTIVE (přijetí ještě
+  nepotvrdil, držený hovor) → nové počítadlo write_drop_inactive.
+  Rámce před přijetím (vyzvánění ústředny, ticho při Wait u zmeškaného
+  nebo čekajícího hovoru) nejsou řeč a nepočítají se — jinak by jich
+  bylo tisíce za hovor a skutečnou ztrátu by přehlušily.
   write_sframes / write_rb_overflow beze změny.
 - „quectel show device statistics“: řádky „Dropped audio frames (port
   busy)“ a „Dropped audio frames (call inactive)“. Počítadla se nulují
@@ -47,7 +51,7 @@ index 5e249b1..62303a5 100644
  } pvt_t;
  
 diff --git a/src/channel.c b/src/channel.c
-index d02d0da..766ba90 100644
+index d02d0da..9e1443e 100644
 --- a/src/channel.c
 +++ b/src/channel.c
 @@ -408,6 +408,32 @@ static ssize_t iov_write(struct pvt* pvt, int fd, const struct iovec* const iov,
@@ -83,7 +87,7 @@ index d02d0da..766ba90 100644
  #if __BYTE_ORDER == __LITTLE_ENDIAN
  static inline void change_audio_endianness_to_le(attribute_unused struct iovec* iov, attribute_unused int iovcnt) {}
  #else
-@@ -728,7 +754,19 @@ static int channel_write_tty(struct ast_channel* channel, struct ast_frame* f, s
+@@ -728,7 +754,22 @@ static int channel_write_tty(struct ast_channel* channel, struct ast_frame* f, s
              if (res != f->datalen) {
                  PVT_STAT(pvt, write_tframes)++;
              }
@@ -96,9 +100,12 @@ index d02d0da..766ba90 100644
 +            }
          }
 +        channel_uplink_drop_report(pvt, 0);
-+    } else {
-+        /* Phone21: frame for a call that is not active (not answered yet,
-+         * held) - not written, count it */
++    } else if (ast_channel_state(channel) == AST_STATE_UP) {
++        /* Phone21: the channel is answered, but the modem does not report
++         * the call ACTIVE (answered, not confirmed by the modem yet, or
++         * held) - speech that is not written, count it. Frames before the
++         * answer (ringback, silence while waiting) are not speech and are
++         * not counted. */
 +        PVT_STAT(pvt, write_drop_inactive)++;
      }
  
