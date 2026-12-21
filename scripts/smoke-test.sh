@@ -641,6 +641,16 @@ g722_level_check() {
     asterisk -rx 'dialplan show s@quectel-incoming' | grep -qF 'U(phone21-g722)' || { echo 'příchozí Dial nevolá phone21-g722'; exit 1; }"
 }
 dstep "dialplan: hlasitost G.722 z telefonu srovnaná v obou směrech" g722_level_check
+# příchozí hovor zvoní všechny přihlášené telefony (PJSIP/<účet> = jen první
+# kontakt); bez kontaktu zpět na ${SOFTPHONE}, aby zůstala větev offline
+incoming_all_contacts_check() {
+  docker exec "$AST" sh -c "
+    out=\$(asterisk -rx 'dialplan show s@quectel-incoming');
+    printf '%s\n' \"\$out\" | grep -qF 'P21DEST=\${PJSIP_DIAL_CONTACTS(' || { echo 'příchozí nevolá PJSIP_DIAL_CONTACTS'; exit 1; }
+    printf '%s\n' \"\$out\" | grep -qF '\${IF(\$[\"\${P21DEST}\"=\"\"]?\${SOFTPHONE}:\${P21DEST})}' || { echo 'příchozí Dial nemá zálohu na SOFTPHONE'; exit 1; }
+    asterisk -rx 'core show function PJSIP_DIAL_CONTACTS' | grep -q 'PJSIP_DIAL_CONTACTS' || { echo 'funkce PJSIP_DIAL_CONTACTS chybí'; exit 1; }"
+}
+dstep "dialplan: příchozí hovor zvoní všechny přihlášené telefony" incoming_all_contacts_check
 ast_journal_check() {
   docker exec "$AST" sh -c \
     '/usr/local/phone21/sms-queue.sh journal smoke-test "$(printf %s "{}" | base64)" && grep -q smoke-test /var/lib/phone21/journal.jsonl'
