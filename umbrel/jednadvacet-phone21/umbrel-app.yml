@@ -3,7 +3,7 @@ id: jednadvacet-phone21
 category: networking
 icon: https://phone.twentyone.cz/img/phone21-icon.svg
 name: Phone21
-version: "0.9.49"
+version: "0.9.50"
 tagline: Tvoje telefonní číslo s tebou kamkoli — přes vlastní miniserver
 description: >-
   Phone21 promění USB LTE modem se SIM kartou v soukromou telefonní ústřednu:
@@ -38,7 +38,7 @@ deterministicPassword: true
 submitter: jednadvacet
 submission: https://github.com/twentyone-cz/umbrel-store
 releaseNotes: >-
-  Máš-li k miniserveru připojených víc telefonů, příchozí hovor teď
-  zazvoní na všech najednou a přijmeš ho na kterémkoli z nich. Dřív
-  zazvonil jen jeden z nich — typicky ten starý, když sis pořídil nový
-  a starý zůstal zapnutý — a na ostatních o hovoru nebylo ani vidět.
+  Když modem během hovoru přestane přebírat tvůj hlas — ty druhou stranu
+  slyšíš, ona tebe ne — miniserver to teď pozná sám, po zavěšení modem
+  restartuje a další hovor už jde normálně. Dřív to vydrželo, dokud někdo
+  nerestartoval celý miniserver.
