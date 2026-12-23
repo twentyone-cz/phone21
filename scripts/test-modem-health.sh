@@ -84,4 +84,21 @@ check "hlídka: CHLD=1x Error sending hangup" "reset" "$(audio_hit '[quectel0][A
 check "hlídka: CPCMREG=0 Could not deactivate" "reset" "$(audio_hit '[quectel0][AT+CPCMREG=0] ⍻ Could not deactivate audio stream')"
 check "hlídka: CPCMREG=1 Could not activate = bez resetu" "nic" "$(audio_hit '[quectel0][AT+CPCMREG=1] ⍻ Could not activate audio stream')"
 
+# modem nepřebírá zvuk od uživatele — skutečné řádky z Pi 22.–23. 12. 2026
+up() { printf '[Dec 23 10:57:29] NOTICE[446404][C-0000001e] src/channel.c: [quectel0] Uplink audio: %s frame(s) dropped in the last %s s, modem audio port busy\n' "$1" "$2"; }
+check "uplink: rozbitý modem 248/5.0 s" "1" "$(up 248 5.0 | uplink_dead_count)"
+check "uplink: rozbitý modem, konec hovoru 211/4.3 s" "1" "$(up 211 4.3 | uplink_dead_count)"
+check "uplink: celý hovor (3 řádky, 2 rozhodné)" "2" "$( { up 243 5.0; up 252 5.0; up 100 2.0; } | uplink_dead_count)"
+check "uplink: rozbitý modem 18. 12., 88 % (220/5.0 s)" "1" "$(up 220 5.0 | uplink_dead_count)"
+check "uplink: hranice 80 % (200/5.0 s)" "1" "$(up 200 5.0 | uplink_dead_count)"
+check "uplink: pod hranicí 79 % (197/5.0 s)" "0" "$(up 197 5.0 | uplink_dead_count)"
+check "uplink: zdravý začátek hovoru 16/5.0 s" "0" "$(up 16 5.0 | uplink_dead_count)"
+check "uplink: částečná ztráta 4. 12. (65 %) 163/5.0 s" "0" "$(up 163 5.0 | uplink_dead_count)"
+check "uplink: dávka při zavěšení 57/0.2 s" "0" "$(up 57 0.2 | uplink_dead_count)"
+check "uplink: krátké okno 100/2.0 s" "0" "$(up 100 2.0 | uplink_dead_count)"
+check "uplink: jiné zařízení se nepočítá" "0" "$(up 248 5.0 | sed 's/quectel0/quectel1/' | uplink_dead_count)"
+check "uplink: prázdný úsek" "0" "$(printf '' | uplink_dead_count)"
+check "uplink: šum v logu (RSSI)" "0" "$(printf '[Dec 23 11:31:00] VERBOSE[624] src/at_response.c: [quectel0] RSSI: -55 dBm\n' | uplink_dead_count)"
+check "uplink: česká locale nerozbije desetinnou tečku" "1" "$(up 248 5.0 | LC_ALL=cs_CZ.UTF-8 LC_NUMERIC=cs_CZ.UTF-8 uplink_dead_count 2>/dev/null)"
+
 exit $fail

@@ -41,6 +41,21 @@ modem_verdict() {
   echo ok
 }
 
+# Modem nepřebírá zvuk od uživatele (22.–23. 12. 2026): zvukový port odmítal
+# zápis celé hodiny, protistrana uživatele neslyšela, přestože on ji ano;
+# chybový řádek z ovladače žádný, spravil to až reset modemu. Vstup (stdin):
+# úsek messages.log; výstup: počet NOTICE z patche 0007 („[quectel0] Uplink
+# audio: N frame(s) dropped in the last S s, modem audio port busy“), kde
+# za aspoň 3 s nepřevzal port aspoň 80 % zvuku — 40 rámců/s z 50 (20ms
+# rámce). Zdravý modem zahodí pár rámců na začátku hovoru (23. 12.: 16 za
+# 5 s) a ve špatných oknech 4. 12. nepřevzal 25–65 % (≤ 33/s); rozbitý
+# 18.–23. 12. 39–50/s (okno se 79 % vynechá, další okno hovoru ho chytí).
+# Stav trval i přes restart ústředny (19. 12.) a mohl začít uprostřed hovoru.
+uplink_dead_count() {
+  grep -aoE '\[quectel0\] Uplink audio: [0-9]+ frame\(s\) dropped in the last [0-9]+\.[0-9] s, modem audio port busy' \
+    | LC_ALL=C awk '{ if ($10 >= 3 && $4 >= 40 * $10) c++ } END { print c + 0 }'
+}
+
 # Probíhá hovor? (opravovat inicializaci uprostřed hovoru se nesmí)
 modem_busy() { [[ -n "$MS_CALLS" && "$MS_CALLS" != 0 ]]; }
 

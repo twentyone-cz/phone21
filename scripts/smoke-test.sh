@@ -509,6 +509,14 @@ dstep "sms-queue.sh je v obraze a spustitelný" \
 dstep "šablony a entrypoint v obraze" \
   docker run --rm --entrypoint sh phone21-pbx:smoke -c \
     'test -f /opt/phone21/templates/extensions.conf && test -f /opt/phone21/templates/cdr.conf && bash -n /opt/phone21/entrypoint.sh'
+# hlídka pozná modem, který nepřebírá zvuk od uživatele — nástroji z obrazu
+# (awk/grep tam, kde poběží), skutečný řádek z Pi 23. 12. 2026
+dstep "hlídka v obraze pozná modem, který nepřebírá zvuk od uživatele" \
+  docker run --rm --entrypoint bash phone21-pbx:smoke -c \
+    '. /opt/phone21/modem-health.sh
+     grep -q "uplink_dead_count <<<" /opt/phone21/entrypoint.sh || exit 1
+     l="[Dec 23 10:57:29] NOTICE[1][C-1] src/channel.c: [quectel0] Uplink audio: %s frame(s) dropped in the last 5.0 s, modem audio port busy\n"
+     [ "$(printf "$l" 248 | uplink_dead_count)" = 1 ] && [ "$(printf "$l" 16 | uplink_dead_count)" = 0 ]'
 
 # --- 4. ústředna nastartuje (bez modemu, selfconfig) ------------------------
 dstep "start kontejneru ústředny" \

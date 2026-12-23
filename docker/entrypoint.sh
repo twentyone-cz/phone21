@@ -319,7 +319,7 @@ modem_full_recover() { # $1 = příkazový port
 
 watchdog_loop() {
   local fails=0 stuck=0 thr="${FAIL_THRESHOLD:-3}" interval="${WATCHDOG_INTERVAL:-30}"
-  local out verdict size audio_bad=0 caps_bad=0 caps_fix=0
+  local out verdict size chunk audio_bad=0 caps_bad=0 caps_fix=0
   # chyby ovladače, po kterých zůstane zvukový kanál modemu rozbitý
   # (12. 11.: CHLD=2x, CHLD=1x, CPCMREG=0). CPCMREG=1 záměrně ne: časná
   # aktivace zvuku před přijetím smí selhat (zkusí se znovu) a v ACTIVE
@@ -412,14 +412,24 @@ watchdog_loop() {
     [[ "$size" =~ ^[0-9]+$ ]] || size=0
     (( size < logpos )) && logpos=0
     if (( size > logpos )); then
-      tail -c +$((logpos + 1)) "$logf" 2>/dev/null | head -c $((size - logpos)) \
-        | grep -qE "$audio_re" && audio_bad=1
+      chunk="$(tail -c +$((logpos + 1)) "$logf" 2>/dev/null | head -c $((size - logpos)))"
+      grep -qE "$audio_re" <<< "$chunk" && audio_bad=1
+      # modem nepřebírá zvuk od uživatele (viz uplink_dead_count)
+      if [[ "$(uplink_dead_count <<< "$chunk")" != 0 ]]; then
+        [[ $audio_bad -eq 0 ]] && audio_bad=2
+      fi
+      chunk=
       logpos=$size
     fi
-    if [[ $audio_bad -eq 1 ]] \
+    if [[ $audio_bad -ne 0 ]] \
        && ! asterisk -rx 'core show channels concise' 2>/dev/null | grep -q '^Quectel/'; then
+      if [[ $audio_bad -eq 2 ]]; then
+        log "watchdog: modem nepřebíral zvuk od uživatele (protistrana neslyšela) — restartuji modem"
+        watchdog_note "modem nepřebíral zvuk od uživatele — restart modemu"
+      else
+        log "watchdog: zvukový kanál modemu po chybě ovladače — restartuji modem"
+      fi
       audio_bad=0
-      log "watchdog: zvukový kanál modemu po chybě ovladače — restartuji modem"
       if modem_reset live; then
         # během startu modemu se na jeho stav neptat
         sleep 150
