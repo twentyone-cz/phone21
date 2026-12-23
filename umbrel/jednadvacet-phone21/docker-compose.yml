@@ -18,7 +18,7 @@ services:
       APP_PORT: 8090
 
   pbx:
-    image: ghcr.io/twentyone-cz/phone21-pbx:0.9.49@sha256:e4d993e9bcb64452eab4db622fa5e96f7778bde1b8dc9073381afdf6e277c57a
+    image: ghcr.io/twentyone-cz/phone21-pbx:0.9.50@sha256:088bbc9222d961902897d41515fd06fb105ded975688cd2cf4884e3ad6accd5e
     restart: on-failure
     network_mode: host            # rozsah portů hovorů + adresa v privátní síti
     # strop logu: max 10 MB × 3 soubory (bez rotace by log zaplnil disk)
@@ -76,7 +76,7 @@ services:
     # chrání ho jednorázový token
     ports:
       - "8091:8091"
-    image: ghcr.io/twentyone-cz/phone21-ui:0.9.49@sha256:310c17ca82640fb487299633c5fe3fdb6735adc9c5248136b426b8823541a3ab
+    image: ghcr.io/twentyone-cz/phone21-ui:0.9.50@sha256:9e25cf36eabe5e2275703477fc29f0306ed9cabde69aa569febf9750668c1d69
     restart: on-failure
     # strop logu: max 10 MB × 3 soubory
     logging:
@@ -717,7 +717,7 @@ services:
 
   # Kontakty a kalendář (server pro synchronizaci zařízení).
   dav:
-    image: ghcr.io/twentyone-cz/phone21-dav:0.9.49@sha256:5f616862c4117e6ccb371fffae0fc345e24ffe878e6d98fb803cab0cf553cc15
+    image: ghcr.io/twentyone-cz/phone21-dav:0.9.50@sha256:c84fa7f865bbf3146f5757624deae1dfabc78c7160ea2a8fc22ae370910b8d54
     restart: on-failure
     # strop logu: max 10 MB × 3 soubory
     logging:
